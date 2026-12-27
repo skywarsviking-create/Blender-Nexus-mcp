@@ -2,7 +2,7 @@
 """
 Blender MCP Cloud Server (Streamable HTTP + SSE + WebSocket + API REST)
 =======================================================================
-Corrigido para responder diretamente em POST/GET /mcp (sem 404).
+Corrigido para responder diretamente em POST/GET /mcp (sem 404 e sem 421).
 """
 
 from contextlib import asynccontextmanager
@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 # Estado da cena na nuvem
 cloud_scene: Dict[str, Any] = {
@@ -24,11 +25,14 @@ cloud_scene: Dict[str, Any] = {
 # Clientes WebSocket conectados
 connected_clients: List[WebSocket] = []
 
-# Instância do servidor MCP
+# Instância do servidor MCP (com DNS rebinding protection desativada para o Render)
 mcp = FastMCP(
     "Blender MCP Cloud",
     stateless_http=True,
     streamable_http_path="/mcp",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False
+    ),
 )
 
 
