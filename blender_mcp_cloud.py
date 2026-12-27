@@ -1,14 +1,15 @@
+
 """
-Blender MCP Cloud Server (SSE + WebSocket + API REST)
-=====================================================
-Pronto para deploy no Render, Railway ou Fly.io e compatível com:
-- Claude Mobile / Claude.ai (via URL HTTPS /sse)
+Blender MCP Cloud Server (Streamable HTTP + SSE + WebSocket + API REST)
+=======================================================================
+Compatível com:
+- Claude Mobile / Claude.ai (via URL HTTPS /mcp ou /sse)
 - Blender Studio Web Mobile (via WebSocket wss://.../ws)
 
 Dependências (requirements.txt):
   fastapi
   uvicorn[standard]
-  mcp
+  mcp<2
   websockets
 """
 
@@ -21,26 +22,27 @@ from mcp.server.fastmcp import FastMCP
 
 app = FastAPI(title="Blender MCP Cloud Server")
 
-# Libera acesso do celular / editor web em qualquer domínio
+# Libera acesso do Claude e do celular / editor web em qualquer domínio
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Mcp-Session-Id"],
 )
 
-# Estado da cena na nuvem (sincronizado em tempo real com o editor mobile)
+# Estado da cena na nuvem
 cloud_scene: Dict[str, Any] = {
     "objects": [],
     "render_engine": "BLENDER_EEVEE_NEXT",
     "frame_current": 1,
 }
 
-# Clientes WebSocket conectados (celulares / navegadores / Blender Desktop)
+# Clientes WebSocket conectados
 connected_clients: List[WebSocket] = []
 
-# Instância do servidor MCP com transporte SSE (ideal para nuvem/mobile)
+# Instância do servidor MCP
 mcp = FastMCP("Blender MCP Cloud")
 
 
@@ -58,7 +60,7 @@ async def broadcast(payload: Dict[str, Any]) -> None:
 
 
 # ==============================================================================
-# FERRAMENTAS MCP (EXPOSTAS PARA O CLAUDE NA NUVEM / MOBILE)
+# FERRAMENTAS MCP
 # ==============================================================================
 @mcp.tool()
 async def get_scene_info() -> Dict[str, Any]:
@@ -122,7 +124,7 @@ async def execute_command(command: str, params: Optional[Dict[str, Any]] = None)
 
 
 # ==============================================================================
-# ROTAS HTTP & WEBSOCKET (PARA MOBILE / RENDER / RAILWAY)
+# ROTAS HTTP & WEBSOCKET
 # ==============================================================================
 @app.get("/")
 async def health():
@@ -130,6 +132,7 @@ async def health():
         "status": "online",
         "service": "Blender MCP Cloud",
         "connected_clients": len(connected_clients),
+        "mcp_streamable_http_url": "/mcp",
         "mcp_sse_url": "/sse",
         "websocket_url": "/ws",
     }
@@ -143,7 +146,6 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             data = await websocket.receive_text()
             payload = json.loads(data)
-            # Repassa o comando para todos os outros clientes (sincronia celular <-> PC)
             await broadcast(payload)
             await websocket.send_text(json.dumps({"status": "ok", "echo": payload}))
     except WebSocketDisconnect:
@@ -151,7 +153,11 @@ async def websocket_endpoint(websocket: WebSocket):
             connected_clients.remove(websocket)
 
 
-# Monta o endpoint SSE oficial do FastMCP em /sse e /messages
+# Monta o endpoint Streamable HTTP (padrão mais recente do Claude) se disponível
+if hasattr(mcp, "streamable_http_app"):
+    app.mount("/mcp", mcp.streamable_http_app())
+
+# Monta também o endpoint SSE clássico em /sse e /messages
 app.mount("/", mcp.sse_app())
 
 if __name__ == "__main__":
