@@ -2,7 +2,7 @@
 """
 Blender MCP Cloud Server (Streamable HTTP + SSE + WebSocket + API REST)
 =======================================================================
-Corrigido para compatibilidade total com Claude (Mobile / Web) no Render.
+Corrigido para responder diretamente em POST/GET /mcp (sem 404).
 """
 
 from contextlib import asynccontextmanager
@@ -24,11 +24,11 @@ cloud_scene: Dict[str, Any] = {
 # Clientes WebSocket conectados
 connected_clients: List[WebSocket] = []
 
-# Instância do servidor MCP (sem bloqueio de host para funcionar no Render)
+# Instância do servidor MCP
 mcp = FastMCP(
     "Blender MCP Cloud",
     stateless_http=True,
-    streamable_http_path="/",
+    streamable_http_path="/mcp",
 )
 
 
@@ -157,8 +157,9 @@ async def websocket_endpoint(websocket: WebSocket):
             connected_clients.remove(websocket)
 
 
-# Streamable HTTP exatamente em /mcp
-app.mount("/mcp", mcp.streamable_http_app())
+# Registra /mcp diretamente no app principal (evita o 404 de app.mount)
+streamable_app = mcp.streamable_http_app()
+app.routes.extend(streamable_app.routes)
 
 # SSE clássico em /sse e /messages
 app.mount("/", mcp.sse_app())
