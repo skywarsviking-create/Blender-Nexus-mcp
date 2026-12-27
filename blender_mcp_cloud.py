@@ -1,13 +1,14 @@
 
 """
-Blender MCP Cloud Server (Streamable HTTP + SSE + WebSocket + API REST)
-=======================================================================
-Corrigido para responder diretamente em POST/GET /mcp (sem 404 e sem 421).
+Blender MCP Cloud Server (Streamable HTTP + WebSocket + API REST)
+=================================================================
+Versão completa e pronta para deploy no Render.
+- Endpoint MCP (Claude): https://blender-nexus-mcp.onrender.com/mcp
+- Endpoint WebSocket (Editor 3D): wss://blender-nexus-mcp.onrender.com/ws
 """
 
 from contextlib import asynccontextmanager
 import json
-import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -15,17 +16,22 @@ from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
-# Estado da cena na nuvem
+# ==============================================================================
+# ESTADO DA CENA NA NUVEM
+# ==============================================================================
 cloud_scene: Dict[str, Any] = {
     "objects": [],
     "render_engine": "BLENDER_EEVEE_NEXT",
     "frame_current": 1,
 }
 
-# Clientes WebSocket conectados
+# Lista de clientes WebSocket conectados (ex: blender_studio.html)
 connected_clients: List[WebSocket] = []
 
-# Instância do servidor MCP (com DNS rebinding protection desativada para o Render)
+# Instância do servidor MCP
+# - stateless_http=True evita erros de sessão no modo serverless/Render
+# - streamable_http_path="/mcp" casa exatamente com POST/GET /mcp
+# - enable_dns_rebinding_protection=False evita o erro 421 no Render
 mcp = FastMCP(
     "Blender MCP Cloud",
     stateless_http=True,
@@ -37,8 +43,8 @@ mcp = FastMCP(
 
 
 async def broadcast(payload: Dict[str, Any]) -> None:
-    """Envia o comando em tempo real para todos os clientes conectados."""
-    dead = []
+    """Envia um comando em tempo real para todos os clientes WebSocket conectados."""
+    dead: List[WebSocket] = []
     message = json.dumps(payload)
     for ws in connected_clients:
         try:
@@ -46,15 +52,16 @@ async def broadcast(payload: Dict[str, Any]) -> None:
         except Exception:
             dead.append(ws)
     for ws in dead:
-        connected_clients.remove(ws)
+        if ws in connected_clients:
+            connected_clients.remove(ws)
 
 
 # ==============================================================================
-# FERRAMENTAS MCP
+# FERRAMENTAS MCP EXPOSTAS PARA O CLAUDE
 # ==============================================================================
 @mcp.tool()
 async def get_scene_info() -> Dict[str, Any]:
-    """Retorna todos os objetos e estado atual da cena na nuvem."""
+    """Retorna todos os objetos e o estado atual da cena na nuvem."""
     return cloud_scene
 
 
@@ -67,7 +74,11 @@ async def create_primitive(
     scale: List[float] = [1.0, 1.0, 1.0],
     color: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
-    """Cria uma primitiva 3D (cube, sphere, icosahedron, dodecahedron, octahedron, tetrahedron, cylinder, cone, torus, knot, ring, plane)."""
+    """
+    Cria uma primitiva 3D na cena.
+    Opções de kind: cube, sphere, icosahedron, dodecahedron, octahedron,
+    tetrahedron, cylinder, cone, torus, knot, ring, plane.
+    """
     obj_name = name or f"{kind.capitalize()}_{len(cloud_scene['objects']) + 1}"
     obj = {
         "name": obj_name,
@@ -90,7 +101,7 @@ async def transform_object(
     rotation: Optional[List[float]] = None,
     scale: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
-    """Move, rotaciona (em graus) ou escala um objeto existente na cena."""
+    """Move, rotaciona (em graus) ou escala um objeto existente pelo nome."""
     params: Dict[str, Any] = {"name": name}
     if location is not None:
         params["location"] = location
@@ -113,7 +124,11 @@ async def apply_modifier(
     name: str,
     modifier: str,
 ) -> Dict[str, Any]:
-    """Aplica modificador no objeto (subdivide, smooth, mirror_x, mirror_z, array_x, array_circle, flatten, stretch, ground, reset)."""
+    """
+    Aplica um modificador ao objeto.
+    Opções: subdivide, smooth, mirror_x, mirror_z, array_x,
+    array_circle, flatten, stretch, ground, reset.
+    """
     params = {"name": name, "modifier": modifier}
     await broadcast({"command": "apply_modifier", "params": params})
     return {"status": "modifier_applied", "params": params}
@@ -130,7 +145,10 @@ async def create_material(
     wireframe: Optional[bool] = None,
     preset: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Aplica material PBR (Principled BSDF) ou preset (gold, chrome, glass, neon, matte) em um objeto da cena."""
+    """
+    Aplica material PBR (Principled BSDF) em um objeto da cena.
+    Presets disponíveis: gold, chrome, glass, neon, matte.
+    """
     params: Dict[str, Any] = {"assign_to": assign_to}
     if base_color is not None:
         params["base_color"] = base_color
@@ -146,6 +164,7 @@ async def create_material(
         params["wireframe"] = wireframe
     if preset is not None:
         params["preset"] = preset
+
     await broadcast({"command": "create_material", "params": params})
     return {"status": "material_sent", "params": params}
 
@@ -175,3 +194,57 @@ async def clear_scene() -> Dict[str, Any]:
     cloud_scene["objects"] = []
     await broadcast({"command": "clear_scene", "params": {}})
     return {"status": "scene_cleared"}
+
+
+# ==============================================================================
+# INICIALIZAÇÃO DO FASTAPI + STREAMABLE HTTP (/mcp) + WEBSOCKET (/ws)
+# ==============================================================================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Blender MCP Cloud", lifespan=lifespan)
+
+# Libera CORS para o Claude Web/Mobile e para o blender_studio.html
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/")
+async def root():
+    return {
+        "status": "online",
+        "service": "Blender MCP Cloud",
+        "mcp_endpoint": "/mcp",
+        "ws_endpoint": "/ws",
+        "objects_count": len(cloud_scene["objects"]),
+    }
+
+
+@app.websocket("/ws")
+async def websocket_endpoint(ws: WebSocket):
+    await ws.accept()
+    connected_clients.append(ws)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                data = json.loads(raw)
+                await broadcast(data)
+            except Exception:
+                pass
+    except WebSocketDisconnect:
+        if ws in connected_clients:
+            connected_clients.remove(ws)
+
+
+# Registra as rotas do FastMCP (/mcp) diretamente no app principal
+streamable_app = mcp.streamable_http_app()
+app.routes.extend(streamable_app.routes)
