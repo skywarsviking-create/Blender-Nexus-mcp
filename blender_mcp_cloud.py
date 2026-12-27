@@ -63,15 +63,19 @@ async def create_primitive(
     kind: str = "cube",
     name: Optional[str] = None,
     location: List[float] = [0.0, 0.5, 0.0],
+    rotation: List[float] = [0.0, 0.0, 0.0],
+    scale: List[float] = [1.0, 1.0, 1.0],
     color: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
-    """Cria uma primitiva 3D (cube, sphere, icosahedron, cylinder, torus, cone, plane, knot)."""
+    """Cria uma primitiva 3D (cube, sphere, icosahedron, dodecahedron, octahedron, tetrahedron, cylinder, cone, torus, knot, ring, plane)."""
     obj_name = name or f"{kind.capitalize()}_{len(cloud_scene['objects']) + 1}"
     obj = {
         "name": obj_name,
         "kind": kind,
         "type": "MESH",
         "location": location,
+        "rotation": rotation,
+        "scale": scale,
         "color": color or [0.8, 0.8, 0.8, 1.0],
     }
     cloud_scene["objects"].append(obj)
@@ -80,21 +84,81 @@ async def create_primitive(
 
 
 @mcp.tool()
+async def transform_object(
+    name: str,
+    location: Optional[List[float]] = None,
+    rotation: Optional[List[float]] = None,
+    scale: Optional[List[float]] = None,
+) -> Dict[str, Any]:
+    """Move, rotaciona (em graus) ou escala um objeto existente na cena."""
+    params: Dict[str, Any] = {"name": name}
+    if location is not None:
+        params["location"] = location
+    if rotation is not None:
+        params["rotation"] = rotation
+    if scale is not None:
+        params["scale"] = scale
+
+    for obj in cloud_scene["objects"]:
+        if obj["name"] == name:
+            obj.update(params)
+            break
+
+    await broadcast({"command": "transform_object", "params": params})
+    return {"status": "transformed", "params": params}
+
+
+@mcp.tool()
+async def apply_modifier(
+    name: str,
+    modifier: str,
+) -> Dict[str, Any]:
+    """Aplica modificador no objeto (subdivide, smooth, mirror_x, mirror_z, array_x, array_circle, flatten, stretch, ground, reset)."""
+    params = {"name": name, "modifier": modifier}
+    await broadcast({"command": "apply_modifier", "params": params})
+    return {"status": "modifier_applied", "params": params}
+
+
+@mcp.tool()
 async def create_material(
     assign_to: str,
-    base_color: List[float] = [1.0, 0.5, 0.0, 1.0],
-    metallic: float = 0.0,
-    roughness: float = 0.4,
+    base_color: Optional[List[float]] = None,
+    emissive: Optional[List[float]] = None,
+    metallic: Optional[float] = None,
+    roughness: Optional[float] = None,
+    opacity: Optional[float] = None,
+    wireframe: Optional[bool] = None,
+    preset: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Aplica material PBR (Principled BSDF) em um objeto da cena."""
-    params = {
-        "assign_to": assign_to,
-        "base_color": base_color,
-        "metallic": metallic,
-        "roughness": roughness,
-    }
+    """Aplica material PBR (Principled BSDF) ou preset (gold, chrome, glass, neon, matte) em um objeto da cena."""
+    params: Dict[str, Any] = {"assign_to": assign_to}
+    if base_color is not None:
+        params["base_color"] = base_color
+    if emissive is not None:
+        params["emissive"] = emissive
+    if metallic is not None:
+        params["metallic"] = metallic
+    if roughness is not None:
+        params["roughness"] = roughness
+    if opacity is not None:
+        params["opacity"] = opacity
+    if wireframe is not None:
+        params["wireframe"] = wireframe
+    if preset is not None:
+        params["preset"] = preset
     await broadcast({"command": "create_material", "params": params})
     return {"status": "material_sent", "params": params}
+
+
+@mcp.tool()
+async def add_light(
+    light_type: str = "point",
+    location: List[float] = [2.0, 3.0, 2.0],
+) -> Dict[str, Any]:
+    """Adiciona uma luz na cena."""
+    params = {"light_type": light_type, "location": location}
+    await broadcast({"command": "add_light", "params": params})
+    return {"status": "light_added", "params": params}
 
 
 @mcp.tool()
@@ -106,70 +170,8 @@ async def delete_object(name: str) -> Dict[str, Any]:
 
 
 @mcp.tool()
-async def execute_command(command: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Envia qualquer comando customizado para o Blender Studio Mobile ou Blender Desktop."""
-    payload = {"command": command, "params": params or {}}
-    await broadcast(payload)
-    return {"status": "broadcasted", "payload": payload}
-
-
-# ==============================================================================
-# LIFESPAN & FASTAPI APP
-# ==============================================================================
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    async with mcp.session_manager.run():
-        yield
-
-
-app = FastAPI(title="Blender MCP Cloud Server", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["Mcp-Session-Id"],
-)
-
-
-@app.get("/")
-async def health():
-    return {
-        "status": "online",
-        "service": "Blender MCP Cloud",
-        "connected_clients": len(connected_clients),
-        "mcp_url": "/mcp",
-        "sse_url": "/sse",
-        "websocket_url": "/ws",
-    }
-
-
-@app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    connected_clients.append(websocket)
-    try:
-        while True:
-            data = await websocket.receive_text()
-            payload = json.loads(data)
-            await broadcast(payload)
-            await websocket.send_text(json.dumps({"status": "ok", "echo": payload}))
-    except WebSocketDisconnect:
-        if websocket in connected_clients:
-            connected_clients.remove(websocket)
-
-
-# Registra /mcp diretamente no app principal (evita o 404 de app.mount)
-streamable_app = mcp.streamable_http_app()
-app.routes.extend(streamable_app.routes)
-
-# SSE clássico em /sse e /messages
-app.mount("/", mcp.sse_app())
-
-if __name__ == "__main__":
-    import uvicorn
-
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+async def clear_scene() -> Dict[str, Any]:
+    """Remove todos os objetos da cena."""
+    cloud_scene["objects"] = []
+    await broadcast({"command": "clear_scene", "params": {}})
+    return {"status": "scene_cleared"}
